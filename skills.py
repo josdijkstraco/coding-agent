@@ -20,12 +20,18 @@ if not API_KEY:
     sys.exit(1)
 
 SYSTEM_PROMPT = (
-    "You are a coding agent. You operate in the current working directory: "
-    f"{os.getcwd()}. You have 4 tools available: read_file, write_file, bash, "
-    "and find_files. Use them to help the user with coding tasks. "
-    "You have the following skills available: "
-    "brainstorming: Brainstorm ideas for a project. Skill located in the skills/brainstorming directory."
-    "Use the read_skill tool to read the contents of a skill file."
+    """You are a coding agent. You operate in the current working directory:
+    {os.getcwd()}. You have 4 tools available: read_file, write_file, bash,
+    and find_files. Use them to help the user with coding tasks.
+    You have the following skills available. When using a skill, use the read_skill tool to read the contents of the skill file.
+    <available_skills>
+      <skill>
+        <name>brainstorming</name>
+        <description>Brainstorm ideas for a project.</description>
+        <file>skills/brainstorming/SKILL.md</file>
+      </skill>
+    </available_skills>
+    """
 )
 
 TOOLS = [
@@ -172,7 +178,7 @@ def call_api(messages: list, system: str, tools: list) -> dict:
             continue
         response.raise_for_status()
         return response.json()
-    response.raise_for_status()
+
     return {}  # unreachable
 
 def agent_loop(user_message: str, messages: list, system: str, tools: list) -> None:
@@ -187,6 +193,8 @@ def agent_loop(user_message: str, messages: list, system: str, tools: list) -> N
                 print(block["text"])
 
         if response["stop_reason"] == "end_turn":
+            usage = response["usage"]
+            print(f"  [Tokens: {usage.get('input_tokens', '?')} in, {usage.get('output_tokens', '?')} out]")
             break
 
         tool_results = []

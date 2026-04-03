@@ -151,8 +151,8 @@ def call_api(messages: list, system: str, tools: list) -> dict:
             continue
         response.raise_for_status()
         return response.json()
-    response.raise_for_status()
-    return {}  # unreachable
+
+    return {}
 
 def agent_loop(user_message: str, messages: list, system: str, tools: list) -> None:
     messages.append({"role": "user", "content": user_message})
@@ -166,6 +166,8 @@ def agent_loop(user_message: str, messages: list, system: str, tools: list) -> N
                 print(block["text"])
 
         if response["stop_reason"] == "end_turn":
+            usage = response["usage"]
+            print(f"  [Tokens: {usage.get('input_tokens', '?')} in, {usage.get('output_tokens', '?')} out]")
             break
 
         tool_results = []
@@ -180,6 +182,7 @@ def agent_loop(user_message: str, messages: list, system: str, tools: list) -> N
                 })
 
         messages.append({"role": "user", "content": tool_results})
+
 
 def main() -> None:
     print("Coding Agent (type 'exit' to quit)")
