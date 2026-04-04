@@ -2,6 +2,15 @@
 
 A collection of minimal coding agents — interactive REPLs that use tool calls to read/write files, run shell commands, and search the filesystem.
 
+## Setup
+
+```bash
+uv sync
+source .venv/bin/activate
+```
+
+> **Note:** Run `source .venv/bin/activate` before running any `python agent_*.py` command.
+
 ## Agents
 
 ### `agent.py` — Claude (Anthropic API)
@@ -82,13 +91,6 @@ python agent_ollama.py
 **Tools:** `read_file`, `write_file`, `bash`, `find_files`
 
 ---
-
-## Setup
-
-```bash
-uv sync
-source .venv/bin/activate
-```
 
 ## Usage
 
