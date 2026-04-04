@@ -10,6 +10,9 @@ from pathlib import Path
 
 import httpx
 
+from dotenv import load_dotenv
+load_dotenv()
+
 API_URL = "https://api.anthropic.com/v1/messages"
 MODEL = "claude-sonnet-4-6" # "claude-opus-4-20250514"
 MAX_TOKENS = 4096
