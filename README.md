@@ -28,7 +28,7 @@ echo "ANTHROPIC_API_KEY=sk-..." >> .env
 ```
 
 ```bash
-python agent.py
+uv run agent.py
 ```
 
 **Tools:** `read_file`, `write_file`, `bash`, `find_files`
@@ -42,7 +42,7 @@ Same as `agent.py` but with an additional `read_skill` tool that lets the model 
 **Requirements:** `ANTHROPIC_API_KEY` must be set (see above).
 
 ```bash
-python skills.py
+uv run skills.py
 ```
 
 **Tools:** `read_file`, `write_file`, `bash`, `find_files`, `read_skill`
@@ -69,7 +69,7 @@ echo "OPENROUTER_API_KEY=sk-or-..." >> .env
 ```
 
 ```bash
-python agent_openrouter.py
+uv run agent_openrouter.py
 ```
 
 **Tools:** `read_file`, `write_file`, `bash`, `find_files`
@@ -85,7 +85,7 @@ Coding agent powered by a local model (default: `gemma4:e4b`) via [Ollama](https
 ```bash
 ollama serve          # start Ollama if not already running
 ollama pull gemma4:e4b  # pull the model
-python agent_ollama.py
+uv run agent_ollama.py
 ```
 
 **Tools:** `read_file`, `write_file`, `bash`, `find_files`
