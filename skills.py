@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 """Minimal coding agent — interactive REPL powered by Claude Opus via raw HTTP."""
 
-import glob
 import os
-import subprocess
 import sys
 import time
-from pathlib import Path
 
 import httpx
+
+from tools import DEFAULT_TOOLS, anthropic_tools, execute_tool
 
 API_URL = "https://api.anthropic.com/v1/messages"
 MODEL = "claude-sonnet-4-6" # "claude-opus-4-20250514"
 MAX_TOKENS = 4096
 
-API_KEY = os.environ.get("ANTHROPIC_API_KEY")
+API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 if not API_KEY:
     print("Error: ANTHROPIC_API_KEY environment variable is required.")
     sys.exit(1)
@@ -34,123 +33,7 @@ SYSTEM_PROMPT = (
     """
 )
 
-TOOLS = [
-    {
-        "name": "read_file",
-        "description": "Read the contents of a file at the given path.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Path to the file to read."}
-            },
-            "required": ["path"],
-        },
-    },
-    {
-        "name": "write_file",
-        "description": "Write content to a file, creating parent directories if needed.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Path to the file to write."},
-                "content": {"type": "string", "description": "Content to write to the file."},
-            },
-            "required": ["path", "content"],
-        },
-    },
-    {
-        "name": "bash",
-        "description": "Run a shell command and return its output.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "command": {"type": "string", "description": "Shell command to execute."}
-            },
-            "required": ["command"],
-        },
-    },
-    {
-        "name": "find_files",
-        "description": "Find files matching a glob pattern (supports ** for recursive).",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "pattern": {"type": "string", "description": "Glob pattern to match files."}
-            },
-            "required": ["pattern"],
-        },
-    },
-    {
-        "name": "read_skill",
-        "description": "Read the contents of a skill file at the given path.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Path to the skill file."}
-            },
-            "required": ["path"],
-        },
-    },
-]
-
-def handle_read_file(params: dict) -> str:
-    path = Path(params["path"])
-    if not path.exists():
-        return f"Error: File not found: {path}"
-    return path.read_text()
-
-def handle_write_file(params: dict) -> str:
-    path = Path(params["path"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(params["content"])
-    return f"Successfully wrote {len(params['content'])} bytes to {path}"
-
-def handle_bash(params: dict) -> str:
-    try:
-        result = subprocess.run(
-            params["command"],
-            shell=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        output = ""
-        if result.stdout:
-            output += result.stdout
-        if result.stderr:
-            output += result.stderr
-        return output or "(no output)"
-    except subprocess.TimeoutExpired:
-        return "Error: Command timed out after 30 seconds."
-
-def handle_find_files(params: dict) -> str:
-    matches = glob.glob(params["pattern"], recursive=True)
-    if not matches:
-        return "No files found."
-    return "\n".join(sorted(matches))
-
-def handle_read_skill(params: dict) -> str:
-    path = Path(params["path"])
-    if not path.exists():
-        return f"Error: Skill file not found: {path}"
-    return path.read_text()
-
-TOOL_HANDLERS = {
-    "read_file": handle_read_file,
-    "write_file": handle_write_file,
-    "bash": handle_bash,
-    "find_files": handle_find_files,
-    "read_skill": handle_read_skill,
-}
-
-def execute_tool(name: str, params: dict) -> str:
-    handler = TOOL_HANDLERS.get(name)
-    if not handler:
-        return f"Error: Unknown tool '{name}'"
-    try:
-        return handler(params)
-    except Exception as e:
-        return f"Error: {e}"
+TOOLS = anthropic_tools(DEFAULT_TOOLS + ["read_skill"])
 
 def call_api(messages: list, system: str, tools: list) -> dict:
     max_retries = 5

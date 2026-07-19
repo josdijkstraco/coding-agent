@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """Minimal coding agent — interactive REPL powered by Claude via OpenRouter."""
 
-import glob
 import json
 import os
-import subprocess
 import sys
 import time
-from pathlib import Path
+import uuid
 
 import httpx
+from langfuse import Langfuse, observe, propagate_attributes
+
+import tools
 
 from dotenv import load_dotenv
 load_dotenv()
 
+langfuse = Langfuse()
+
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
-MODEL = "z-ai/glm-4.5-air:free" # "qwen/qwen3.6-plus:free"
+MODEL = "moonshotai/kimi-k3" # "z-ai/glm-4.5-air:free" (removed from OpenRouter)
 MAX_TOKENS = 4096
 
 API_KEY = os.environ.get("OPENROUTER_API_KEY")
@@ -25,123 +28,24 @@ if not API_KEY:
 
 SYSTEM_PROMPT = (
     "You are a coding agent. You operate in the current working directory: "
-    f"{os.getcwd()}. You have 4 tools available: read_file, write_file, bash, "
-    "and find_files. Use them to help the user with coding tasks."
+    f"{os.getcwd()}. You have 5 tools available: read_file, write_file, bash, "
+    "find_files, and read_skill. Use them to help the user with coding tasks.\n"
+    "You have the following skills available. When using a skill, use the "
+    "read_skill tool to read the contents of the skill file.\n"
+    "<available_skills>\n"
+    "  <skill>\n"
+    "    <name>brainstorming</name>\n"
+    "    <description>Brainstorm ideas for a project.</description>\n"
+    "    <file>skills/brainstorming/SKILL.md</file>\n"
+    "  </skill>\n"
+    "</available_skills>"
 )
 
-# OpenAI-compatible tool format
-TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "read_file",
-            "description": "Read the contents of a file at the given path.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Path to the file to read."}
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "write_file",
-            "description": "Write content to a file, creating parent directories if needed.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Path to the file to write."},
-                    "content": {"type": "string", "description": "Content to write to the file."},
-                },
-                "required": ["path", "content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "bash",
-            "description": "Run a shell command and return its output.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "Shell command to execute."}
-                },
-                "required": ["command"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "find_files",
-            "description": "Find files matching a glob pattern (supports ** for recursive).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "pattern": {"type": "string", "description": "Glob pattern to match files."}
-                },
-                "required": ["pattern"],
-            },
-        },
-    },
-]
+TOOLS = tools.openai_tools(tools.DEFAULT_TOOLS + ["read_skill"])
 
-
-def handle_read_file(params: dict) -> str:
-    path = Path(params["path"])
-    if not path.exists():
-        return f"Error: File not found: {path}"
-    return path.read_text()
-
-def handle_write_file(params: dict) -> str:
-    path = Path(params["path"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(params["content"])
-    return f"Successfully wrote {len(params['content'])} bytes to {path}"
-
-def handle_bash(params: dict) -> str:
-    try:
-        result = subprocess.run(
-            params["command"],
-            shell=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        output = ""
-        if result.stdout:
-            output += result.stdout
-        if result.stderr:
-            output += result.stderr
-        return output or "(no output)"
-    except subprocess.TimeoutExpired:
-        return "Error: Command timed out after 30 seconds."
-
-def handle_find_files(params: dict) -> str:
-    matches = glob.glob(params["pattern"], recursive=True)
-    if not matches:
-        return "No files found."
-    return "\n".join(sorted(matches))
-
-TOOL_HANDLERS = {
-    "read_file": handle_read_file,
-    "write_file": handle_write_file,
-    "bash": handle_bash,
-    "find_files": handle_find_files,
-}
-
+@observe(as_type="span", name="tool-execution")
 def execute_tool(name: str, params: dict) -> str:
-    handler = TOOL_HANDLERS.get(name)
-    if not handler:
-        return f"Error: Unknown tool '{name}'"
-    try:
-        return handler(params)
-    except Exception as e:
-        return f"Error: {e}"
+    return tools.execute_tool(name, params)
 
 def call_api_streaming(messages: list):
     """Yield parsed SSE data dicts from a streaming API call, with retry on overload."""
@@ -168,6 +72,9 @@ def call_api_streaming(messages: list):
                 print(f"  [API overloaded, retrying in {delay}s...]")
                 time.sleep(delay)
                 continue
+            if response.status_code >= 400:
+                response.read()
+                print(f"  [API error {response.status_code}: {response.text}]")
             response.raise_for_status()
             for line in response.iter_lines():
                 if line.startswith("data: "):
@@ -179,6 +86,7 @@ def call_api_streaming(messages: list):
     return
 
 
+@observe(as_type="agent", name="agent-turn")
 def agent_loop(user_message: str, messages: list) -> None:
     messages.append({"role": "user", "content": user_message})
 
@@ -188,43 +96,54 @@ def agent_loop(user_message: str, messages: list) -> None:
         finish_reason = None
         usage: dict = {}
 
-        for chunk in call_api_streaming(messages):
-            choice = chunk["choices"][0]
-            finish_reason = choice.get("finish_reason") or finish_reason
-            delta = choice.get("delta", {})
+        with langfuse.start_as_current_observation(name="llm-generation", as_type="generation") as gen:
+            gen.update(input=messages, model=MODEL)
 
-            # Accumulate and stream text content
-            if delta.get("content"):
-                print(delta["content"], end="", flush=True)
-                content_parts.append(delta["content"])
+            for chunk in call_api_streaming(messages):
+                choice = chunk["choices"][0]
+                finish_reason = choice.get("finish_reason") or finish_reason
+                delta = choice.get("delta", {})
 
-            # Accumulate tool call deltas
-            for tc in delta.get("tool_calls", []):
-                idx = tc["index"]
-                if idx not in tool_calls_acc:
-                    tool_calls_acc[idx] = {
-                        "id": tc.get("id", ""),
-                        "type": "function",
-                        "function": {"name": "", "arguments": ""},
-                    }
-                acc = tool_calls_acc[idx]
-                if tc.get("id"):
-                    acc["id"] = tc["id"]
-                fn = tc.get("function", {})
-                if fn.get("name"):
-                    acc["function"]["name"] += fn["name"]
-                if fn.get("arguments"):
-                    acc["function"]["arguments"] += fn["arguments"]
+                # Accumulate and stream text content
+                if delta.get("content"):
+                    print(delta["content"], end="", flush=True)
+                    content_parts.append(delta["content"])
 
-            if chunk.get("usage"):
-                usage = chunk["usage"]
+                # Accumulate tool call deltas
+                for tc in delta.get("tool_calls", []):
+                    idx = tc["index"]
+                    if idx not in tool_calls_acc:
+                        tool_calls_acc[idx] = {
+                            "id": tc.get("id", ""),
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        }
+                    acc = tool_calls_acc[idx]
+                    if tc.get("id"):
+                        acc["id"] = tc["id"]
+                    fn = tc.get("function", {})
+                    if fn.get("name"):
+                        acc["function"]["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        acc["function"]["arguments"] += fn["arguments"]
+
+                if chunk.get("usage"):
+                    usage = chunk["usage"]
+
+            content = "".join(content_parts) or None
+            gen.update(
+                output=content,
+                usage_details={
+                    "input": usage.get("prompt_tokens", 0),
+                    "output": usage.get("completion_tokens", 0),
+                },
+            )
 
         if content_parts:
             print()  # newline after streamed content
 
-        content = "".join(content_parts) or None
         tool_calls = [tool_calls_acc[i] for i in sorted(tool_calls_acc)] or None
-        message = {"role": "assistant"}
+        message: dict = {"role": "assistant"}
         if content is not None:
             message["content"] = content
         if tool_calls is not None:
@@ -252,6 +171,7 @@ def agent_loop(user_message: str, messages: list) -> None:
 
 def main() -> None:
     print("Coding Agent (type 'exit' to quit)")
+    session_id = str(uuid.uuid4())
     messages: list = [{"role": "system", "content": SYSTEM_PROMPT}]
     while True:
         try:
@@ -263,7 +183,9 @@ def main() -> None:
             break
         if not user_input.strip():
             continue
-        agent_loop(user_input, messages)
+        with propagate_attributes(session_id=session_id, tags=["openrouter", MODEL]):
+            agent_loop(user_input, messages)
+    langfuse.flush()
 
 if __name__ == "__main__":
     main()
